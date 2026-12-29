@@ -55,7 +55,7 @@ internal object VirusTotalClient {
                 HttpURLConnection.HTTP_NOT_FOUND -> ReputationResult.NoRecord
                 HttpURLConnection.HTTP_UNAUTHORIZED, HttpURLConnection.HTTP_FORBIDDEN ->
                     ReputationResult.ServiceError("VirusTotal rejected this API key or the key lacks lookup access.")
-                HttpURLConnection.HTTP_TOO_MANY_REQUESTS ->
+                429 ->
                     ReputationResult.ServiceError("VirusTotal rate limit reached. Try again later.")
                 else -> ReputationResult.ServiceError("VirusTotal returned HTTP ${connection.responseCode}.")
             }
