@@ -158,9 +158,10 @@ fun Results(report: Report, model: AnalyzerViewModel) {
                     ) {
                         Text("Risk report", color = Purple, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                         Text(
-                            "Heuristic metadata review only—not an antivirus scan. Findings are not proof of malware, " +
-                                "and no findings do not prove the APK is safe."
+                            "Heuristic manifest and readable-content review only—not an antivirus scan. " +
+                                "Findings are not proof of malware, and no findings do not prove the APK is safe."
                         )
+                        Text(report.contentScanSummary, fontSize = 12.sp, color = Color.LightGray)
                         if (report.risks.isEmpty()) {
                             Text("No reviewed risk indicators were found in the APK metadata.")
                         } else {

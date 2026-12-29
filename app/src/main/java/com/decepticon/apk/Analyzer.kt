@@ -12,6 +12,7 @@ import android.provider.DocumentsContract
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
 import java.util.zip.ZipFile
@@ -25,7 +26,13 @@ data class Report(
     val icon: Bitmap?,
     val sourceUri: Uri,
     val risks: List<RiskFinding>,
+    val contentScanSummary: String,
     val sections: List<Pair<String, List<Pair<String, String>>>>
+)
+
+private data class ContentScanResult(
+    val findings: List<RiskFinding>,
+    val summary: String
 )
 
 sealed interface UiState {
@@ -106,11 +113,12 @@ class AnalyzerViewModel(app: Application) : AndroidViewModel(app) {
                 zip.entries().asSequence().map { it.name.split('/') }
                     .filter { it.size > 2 && it[0] == "lib" }.map { it[1] }.distinct().toList()
             }
+            val contentScan = scanContent(file)
             @Suppress("DEPRECATION")
             val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
             val signers = if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners else null
             fun list(items: List<String>) = items.mapIndexed { i, s -> "${i + 1}" to s }
-            return Report(name, icon, uri, riskFindings(info), listOf(
+            return Report(name, icon, uri, riskFindings(info) + contentScan.findings, contentScan.summary, listOf(
                 "Overview" to listOf(
                     "Application name" to name,
                     "Package name" to info.packageName,
@@ -133,6 +141,112 @@ class AnalyzerViewModel(app: Application) : AndroidViewModel(app) {
                         .ifEmpty { listOf("Certificate SHA-256" to "Unavailable") }
             ))
         } finally { file.delete() }
+    }
+
+    private fun CoroutineScope.scanContent(file: File): ContentScanResult {
+        val codeIndicators = listOf(
+            "Process execution" to listOf("Ljava/lang/Runtime;->exec", "Ljava/lang/ProcessBuilder;"),
+            "Dynamic code loading" to listOf(
+                "Ldalvik/system/DexClassLoader;",
+                "Ldalvik/system/PathClassLoader;",
+                "Ldalvik/system/InMemoryDexClassLoader;"
+            ),
+            "SMS sending APIs" to listOf("Landroid/telephony/SmsManager;", "sendTextMessage"),
+            "Accessibility service code" to listOf("Landroid/accessibilityservice/AccessibilityService;"),
+            "WebView JavaScript bridge" to listOf("addJavascriptInterface"),
+            "Native library loading" to listOf("Ljava/lang/System;->loadLibrary")
+        )
+        val secretPatterns = listOf(
+            "AWS access key" to Regex("AKIA[0-9A-Z]{16}"),
+            "Private-key header" to Regex("-----BEGIN (RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"),
+            "Possible hard-coded credential" to Regex(
+                "(?i)(api[_-]?key|secret|password|token)\\s*[:=]\\s*[\"'][^\"'\\s]{12,}[\"']"
+            )
+        )
+        val matches = linkedMapOf<String, MutableSet<String>>()
+        var scannedFiles = 0
+        var scannedBytes = 0
+        var incomplete = false
+        val maxEntries = 4096
+        val maxFiles = 256
+        val maxFileBytes = 1024 * 1024
+        val maxTotalBytes = 16 * 1024 * 1024
+
+        ZipFile(file).use { zip ->
+            val entries = zip.entries()
+            var entryCount = 0
+            while (entries.hasMoreElements()) {
+                ensureActive()
+                if (entryCount++ >= maxEntries) {
+                    incomplete = true
+                    break
+                }
+                val entry = entries.nextElement()
+                if (entry.isDirectory || !isContentScanCandidate(entry.name)) continue
+                if (scannedFiles >= maxFiles || scannedBytes >= maxTotalBytes) {
+                    incomplete = true
+                    break
+                }
+                val limit = minOf(maxFileBytes, maxTotalBytes - scannedBytes)
+                val output = ByteArrayOutputStream(minOf(limit, 16 * 1024))
+                var entryBytes = 0
+                zip.getInputStream(entry).use { input ->
+                    val buffer = ByteArray(8192)
+                    while (entryBytes <= limit) {
+                        ensureActive()
+                        val readLimit = minOf(buffer.size, limit + 1 - entryBytes)
+                        val count = input.read(buffer, 0, readLimit)
+                        if (count <= 0) break
+                        val accepted = minOf(count, limit - entryBytes)
+                        if (accepted > 0) output.write(buffer, 0, accepted)
+                        entryBytes += count
+                    }
+                }
+                scannedFiles++
+                scannedBytes += minOf(entryBytes, limit)
+                if (entryBytes > limit || entry.size > limit) incomplete = true
+                val text = output.toByteArray().toString(Charsets.ISO_8859_1)
+                codeIndicators.forEach { (label, needles) ->
+                    if (needles.any { text.contains(it, ignoreCase = true) }) {
+                        matches.getOrPut(label) { linkedSetOf() }.add(entry.name)
+                    }
+                }
+                secretPatterns.forEach { (label, pattern) ->
+                    if (pattern.containsMatchIn(text)) {
+                        matches.getOrPut(label) { linkedSetOf() }.add(entry.name)
+                    }
+                }
+            }
+        }
+
+        val findings = matches.map { (label, paths) ->
+            val shownPaths = paths.take(5).joinToString()
+            val more = if (paths.size > 5) " and ${paths.size - 5} more file(s)" else ""
+            val detail = when (label) {
+                "AWS access key", "Private-key header", "Possible hard-coded credential" ->
+                    "A possible $label pattern was found in $shownPaths$more. The matching value is hidden; verify whether it is a real secret."
+                else ->
+                    "$label references were found in $shownPaths$more. This capability may be legitimate; review its context."
+            }
+            RiskFinding("APK content: $label", detail)
+        }
+        val completion = if (incomplete) {
+            "Partial scan: size or archive-entry safety limits were reached."
+        } else {
+            "Scan completed within the app's content limits."
+        }
+        return ContentScanResult(
+            findings,
+            "Inspected $scannedFiles APK code/resource file(s), $scannedBytes bytes. $completion"
+        )
+    }
+
+    private fun isContentScanCandidate(name: String): Boolean {
+        val path = name.lowercase()
+        return path.endsWith(".dex") || listOf(
+            ".xml", ".json", ".properties", ".txt", ".js", ".html", ".htm",
+            ".yml", ".yaml", ".cfg", ".conf", ".pem", ".key"
+        ).any(path::endsWith)
     }
 
     private fun riskFindings(info: PackageInfo): List<RiskFinding> {

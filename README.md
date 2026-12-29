@@ -1,7 +1,9 @@
 # Decepticon APK Analysis
 Native Kotlin and Jetpack Compose app that reads APK metadata locally. It never installs or runs the selected file.
 
-The risk report uses metadata heuristics to highlight selected powerful permissions, accessibility services, startup behavior, and externally accessible components. These indicators do not prove an APK is malicious, and the absence of indicators does not prove it is safe. This is not an antivirus scanner and does not analyze runtime behavior, code semantics, or network activity. File and certificate SHA-256 hashes are shown for comparison with trusted threat-intelligence sources.
+The risk report uses metadata heuristics to highlight selected powerful permissions, accessibility services, startup behavior, and externally accessible components. It also scans bounded portions of DEX and readable archive files for selected code-capability references and possible embedded secrets; matched secret values are not displayed. This is basic string matching, not full decompilation or semantic analysis. These indicators do not prove an APK is malicious, and the absence of indicators does not prove it is safe. This is not an antivirus scanner and does not analyze runtime behavior or network activity. File and certificate SHA-256 hashes are shown for comparison with trusted threat-intelligence sources.
+
+The linked [apkAnalyzer](https://github.com/worldtreeboy/apkAnalyzer) is a separate Python desktop tool. This Android app does not bundle or run that project; it implements a small, bounded on-device subset of static string checks.
 
 The results screen can request deletion of the selected original APK after a separate confirmation. Deletion depends on the selected file provider's permissions and support; the app does not modify or sanitize APKs. A temporary copy used for analysis is removed automatically.
 
