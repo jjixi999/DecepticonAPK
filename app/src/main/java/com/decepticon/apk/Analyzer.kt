@@ -319,7 +319,7 @@ class AnalyzerViewModel(app: Application) : AndroidViewModel(app) {
         return (uri.lastPathSegment?.substringAfterLast('/')?.takeIf(String::isNotBlank) ?: "selected.apk") to null
     }
 
-    private fun certificateDetails(signers: Array<android.content.pm.Signature>): List<Pair<String, String>> {
+    private fun certificateDetails(signers: Array<out android.content.pm.Signature>): List<Pair<String, String>> {
         if (signers.isEmpty()) return listOf("Signing certificate" to "Unavailable")
         return signers.mapIndexed { index, signature ->
             val bytes = signature.toByteArray()
