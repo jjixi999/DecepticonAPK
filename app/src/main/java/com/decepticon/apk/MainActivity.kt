@@ -81,7 +81,7 @@ fun App(model: AnalyzerViewModel = viewModel()) {
                 Text(current.message)
                 Button(onClick = model::reset) { Text("BACK") }
             }
-            is UiState.Done -> Results(current.report)
+            is UiState.Done -> Results(current.report, model)
         }
     }
 }
@@ -131,38 +131,107 @@ private fun ConsentDialog(
 }
 
 @Composable
-fun Results(report: Report) {
+fun Results(report: Report, model: AnalyzerViewModel) {
     val clipboard = LocalClipboardManager.current
-    LazyColumn(Modifier.fillMaxSize().safeDrawingPadding(), contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                report.icon?.let { Image(it.asImageBitmap(), null, Modifier.size(64.dp)) }
-                Text(report.name, fontSize = 24.sp, fontWeight = FontWeight.Black)
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    var deleting by rememberSaveable { mutableStateOf(false) }
+    var deleteMessage by rememberSaveable { mutableStateOf<String?>(null) }
+
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize().safeDrawingPadding(), contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    report.icon?.let { Image(it.asImageBitmap(), null, Modifier.size(64.dp)) }
+                    Text(report.name, fontSize = 24.sp, fontWeight = FontWeight.Black)
+                }
             }
-        }
-        items(report.sections) { (title, rows) ->
-            var open by rememberSaveable { mutableStateOf(title == "Overview") }
-            Surface(shape = CutCornerShape(14.dp), color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, Purple.copy(alpha = .6f))) {
-                Column(Modifier.fillMaxWidth().animateContentSize()) {
-                    Text("$title (${rows.size})", Modifier.fillMaxWidth().clickable { open = !open }.padding(16.dp),
-                        color = Purple, fontWeight = FontWeight.Bold)
-                    if (open) Column(Modifier.padding(start = 16.dp, end = 8.dp, bottom = 12.dp)) {
-                        if (rows.isEmpty()) Text("None declared or not detected")
-                        rows.forEach { (label, value) ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
-                                    Text(label, fontSize = 12.sp, color = Color.Gray)
-                                    Text(value)
+            item {
+                Surface(
+                    shape = CutCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, Purple.copy(alpha = .8f))
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Risk report", color = Purple, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Text(
+                            "Heuristic metadata review only—not an antivirus scan. Findings are not proof of malware, " +
+                                "and no findings do not prove the APK is safe."
+                        )
+                        if (report.risks.isEmpty()) {
+                            Text("No reviewed risk indicators were found in the APK metadata.")
+                        } else {
+                            report.risks.forEach { finding ->
+                                Text(finding.category, fontWeight = FontWeight.Bold)
+                                Text(finding.details)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { confirmDelete = true },
+                            enabled = !deleting,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (deleting) "DELETING..." else "DELETE SELECTED ORIGINAL APK")
+                        }
+                        deleteMessage?.let { Text(it, color = Color.LightGray) }
+                    }
+                }
+            }
+            items(report.sections) { (title, rows) ->
+                var open by rememberSaveable { mutableStateOf(title == "Overview") }
+                Surface(shape = CutCornerShape(14.dp), color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, Purple.copy(alpha = .6f))) {
+                    Column(Modifier.fillMaxWidth().animateContentSize()) {
+                        Text("$title (${rows.size})", Modifier.fillMaxWidth().clickable { open = !open }.padding(16.dp),
+                            color = Purple, fontWeight = FontWeight.Bold)
+                        if (open) Column(Modifier.padding(start = 16.dp, end = 8.dp, bottom = 12.dp)) {
+                            if (rows.isEmpty()) Text("None declared or not detected")
+                            rows.forEach { (label, value) ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+                                        Text(label, fontSize = 12.sp, color = Color.Gray)
+                                        Text(value)
+                                    }
+                                    TextButton(onClick = { clipboard.setText(AnnotatedString(value)) }) { Text("COPY") }
                                 }
-                                TextButton(onClick = { clipboard.setText(AnnotatedString(value)) }) { Text("COPY") }
                             }
                         }
                     }
                 }
             }
+            item { Text("Decepticon APK Analysis™ © 2026 Shan Yamiguchi. All rights reserved.\nCreated with Claude. Design by ChatGPT.", fontSize = 12.sp, color = Color.Gray) }
         }
-        item { Text("Decepticon APK Analysis™ © 2026 Shan Yamiguchi. All rights reserved.\nCreated with Claude. Design by ChatGPT.", fontSize = 12.sp, color = Color.Gray) }
+
+        if (confirmDelete) {
+            AlertDialog(
+                onDismissRequest = { confirmDelete = false },
+                title = { Text("Delete original APK?") },
+                text = {
+                    Text(
+                        "This will ask the selected file provider to permanently delete the original APK. " +
+                            "The app's temporary analysis copy is already removed. This cannot be undone."
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmDelete = false
+                        deleting = true
+                        model.deleteOriginal(report.sourceUri) { result ->
+                            deleting = false
+                            deleteMessage = result.fold(
+                                { "Original selected file deleted." },
+                                { "Could not delete the original APK: ${it.message ?: "the file provider refused the request."}" }
+                            )
+                        }
+                    }) { Text("DELETE", color = Color.Red) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmDelete = false }) { Text("CANCEL") }
+                }
+            )
+        }
     }
 }

@@ -32,4 +32,4 @@ jobs:
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "v1.1.${{ github.run_number }}" DecepticonAPK.apk --target "$(git rev-parse HEAD)" --title "Decepticon APK Analysis 1.1" --notes "Debug build. Not yet tested on a device."
+        run: gh release create "v1.2.${{ github.run_number }}" DecepticonAPK.apk --target "$(git rev-parse HEAD)" --title "Decepticon APK Analysis 1.2" --notes "Debug build. Not yet tested on a device."

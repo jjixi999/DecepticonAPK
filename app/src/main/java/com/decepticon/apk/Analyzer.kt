@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -17,7 +18,15 @@ import java.util.zip.ZipFile
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 
-data class Report(val name: String, val icon: Bitmap?, val sections: List<Pair<String, List<Pair<String, String>>>>)
+data class RiskFinding(val category: String, val details: String)
+
+data class Report(
+    val name: String,
+    val icon: Bitmap?,
+    val sourceUri: Uri,
+    val risks: List<RiskFinding>,
+    val sections: List<Pair<String, List<Pair<String, String>>>>
+)
 
 sealed interface UiState {
     data object Home : UiState
@@ -42,6 +51,24 @@ class AnalyzerViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             state.value = result
+        }
+    }
+
+    fun deleteOriginal(uri: Uri, onComplete: (Result<Unit>) -> Unit) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val context = getApplication<Application>()
+                    val resolver = context.contentResolver
+                    val deleted = if (DocumentsContract.isDocumentUri(context, uri)) {
+                        DocumentsContract.deleteDocument(resolver, uri)
+                    } else {
+                        resolver.delete(uri, null, null) > 0
+                    }
+                    check(deleted) { "The selected file provider did not delete the APK." }
+                }
+            }
+            onComplete(result)
         }
     }
 
@@ -83,7 +110,7 @@ class AnalyzerViewModel(app: Application) : AndroidViewModel(app) {
             val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
             val signers = if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners else null
             fun list(items: List<String>) = items.mapIndexed { i, s -> "${i + 1}" to s }
-            return Report(name, icon, listOf(
+            return Report(name, icon, uri, riskFindings(info), listOf(
                 "Overview" to listOf(
                     "Application name" to name,
                     "Package name" to info.packageName,
@@ -106,6 +133,74 @@ class AnalyzerViewModel(app: Application) : AndroidViewModel(app) {
                         .ifEmpty { listOf("Certificate SHA-256" to "Unavailable") }
             ))
         } finally { file.delete() }
+    }
+
+    private fun riskFindings(info: PackageInfo): List<RiskFinding> {
+        val reviewedPermissions = setOf(
+            "android.permission.ACCESS_BACKGROUND_LOCATION",
+            "android.permission.ACCESS_COARSE_LOCATION",
+            "android.permission.ACCESS_FINE_LOCATION",
+            "android.permission.CALL_PHONE",
+            "android.permission.CAMERA",
+            "android.permission.MANAGE_EXTERNAL_STORAGE",
+            "android.permission.PROCESS_OUTGOING_CALLS",
+            "android.permission.QUERY_ALL_PACKAGES",
+            "android.permission.READ_CALL_LOG",
+            "android.permission.READ_CONTACTS",
+            "android.permission.READ_PHONE_STATE",
+            "android.permission.READ_SMS",
+            "android.permission.RECEIVE_MMS",
+            "android.permission.RECEIVE_SMS",
+            "android.permission.RECEIVE_WAP_PUSH",
+            "android.permission.RECORD_AUDIO",
+            "android.permission.REQUEST_DELETE_PACKAGES",
+            "android.permission.REQUEST_INSTALL_PACKAGES",
+            "android.permission.SEND_SMS",
+            "android.permission.SYSTEM_ALERT_WINDOW",
+            "android.permission.WRITE_CALL_LOG",
+            "android.permission.WRITE_CONTACTS",
+            "android.permission.WRITE_SETTINGS"
+        )
+        val findings = mutableListOf<RiskFinding>()
+        val permissions = info.requestedPermissions.orEmpty().toSet()
+        val declared = permissions.intersect(reviewedPermissions).sorted()
+        if (declared.isNotEmpty()) {
+            findings += RiskFinding(
+                "Sensitive or powerful permissions",
+                "Review why the APK requests: ${declared.joinToString()}"
+            )
+        }
+        if ("android.permission.RECEIVE_BOOT_COMPLETED" in permissions) {
+            findings += RiskFinding(
+                "Starts at device boot",
+                "The APK requests permission to receive a broadcast when the device starts."
+            )
+        }
+
+        val accessibilityServices = info.services.orEmpty()
+            .filter { it.permission == "android.permission.BIND_ACCESSIBILITY_SERVICE" }
+            .map { it.name }
+        if (accessibilityServices.isNotEmpty()) {
+            findings += RiskFinding(
+                "Accessibility service",
+                "The APK declares services that may observe or interact with the screen: ${accessibilityServices.joinToString()}"
+            )
+        }
+
+        val exportedComponents = buildList {
+            info.activities.orEmpty().filter { it.exported }.forEach { add("activity ${it.name}") }
+            info.services.orEmpty().filter { it.exported }.forEach { add("service ${it.name}") }
+            info.receivers.orEmpty().filter { it.exported }.forEach { add("receiver ${it.name}") }
+            info.providers.orEmpty().filter { it.exported }.forEach { add("provider ${it.name}") }
+        }
+        if (exportedComponents.isNotEmpty()) {
+            findings += RiskFinding(
+                "Externally accessible components",
+                "Review whether other apps should be able to interact with: ${exportedComponents.joinToString()}"
+            )
+        }
+
+        return findings
     }
 
     private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }

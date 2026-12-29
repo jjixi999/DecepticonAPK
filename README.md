@@ -1,6 +1,10 @@
 # Decepticon APK Analysis
 Native Kotlin and Jetpack Compose app that reads APK metadata locally. It never installs or runs the selected file.
 
+The risk report uses metadata heuristics to highlight selected powerful permissions, accessibility services, startup behavior, and externally accessible components. These indicators do not prove an APK is malicious, and the absence of indicators does not prove it is safe. This is not an antivirus scanner and does not analyze runtime behavior, code semantics, or network activity. File and certificate SHA-256 hashes are shown for comparison with trusted threat-intelligence sources.
+
+The results screen can request deletion of the selected original APK after a separate confirmation. Deletion depends on the selected file provider's permissions and support; the app does not modify or sanitize APKs. A temporary copy used for analysis is removed automatically.
+
 ## Build
 1. Open this folder in Android Studio (Ladybug or newer) with JDK 17 or later and Android SDK 35.
 2. Sync Gradle. The first sync downloads Gradle 8.9 and the dependencies.
