@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -45,8 +46,8 @@ fun App(model: AnalyzerViewModel = viewModel()) {
     }
     var agreed by remember {
         mutableStateOf(
-            preferences.getBoolean("terms_accepted", false) &&
-                preferences.getBoolean("usage_accepted", false)
+            preferences.getBoolean("terms_accepted_v2", false) &&
+                preferences.getBoolean("usage_accepted_v2", false)
         )
     }
     var termsAccepted by rememberSaveable { mutableStateOf(false) }
@@ -61,8 +62,8 @@ fun App(model: AnalyzerViewModel = viewModel()) {
             onDecline = { android.os.Process.killProcess(android.os.Process.myPid()) },
             onAccept = {
                 preferences.edit()
-                    .putBoolean("terms_accepted", true)
-                    .putBoolean("usage_accepted", true)
+                    .putBoolean("terms_accepted_v2", true)
+                    .putBoolean("usage_accepted_v2", true)
                     .apply()
                 agreed = true
             }
@@ -76,12 +77,21 @@ fun App(model: AnalyzerViewModel = viewModel()) {
     Crossfade(state, label = "screen") { current ->
         when (current) {
             UiState.Home -> Home { picker.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream")) }
-            UiState.Loading -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+            is UiState.Scanning -> Column(
+                Modifier.fillMaxSize().padding(32.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(current.stage, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(16.dp))
+                LinearProgressIndicator(progress = current.progress, modifier = Modifier.fillMaxWidth())
+                Text("${(current.progress * 100).toInt()}%", Modifier.padding(top = 8.dp), color = Color.LightGray)
+            }
             is UiState.Failed -> Column(Modifier.fillMaxSize().padding(32.dp), Arrangement.Center, Alignment.CenterHorizontally) {
                 Text(current.message)
                 Button(onClick = model::reset) { Text("BACK") }
             }
-            is UiState.Done -> Results(current.report, model)
+            is UiState.Done -> Results(current.result, model)
         }
     }
 }
@@ -101,8 +111,9 @@ private fun ConsentDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Decepticon APK Analysis reads an APK selected by you and displays metadata locally on this device. " +
-                        "The app does not install or run the APK."
+                    "Selected APKs are analyzed locally and never installed or executed. " +
+                        "A separate optional VirusTotal lookup sends only the APK's SHA-256 hash after you confirm; " +
+                        "the APK file itself is never uploaded."
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = termsAccepted, onCheckedChange = onTermsChanged)
@@ -131,11 +142,15 @@ private fun ConsentDialog(
 }
 
 @Composable
-fun Results(report: Report, model: AnalyzerViewModel) {
+fun Results(result: UiScanResult, model: AnalyzerViewModel) {
+    val report = result.report
     val clipboard = LocalClipboardManager.current
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     var deleting by rememberSaveable { mutableStateOf(false) }
     var deleteMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var showReputationDialog by rememberSaveable { mutableStateOf(false) }
+    var apiKey by remember { mutableStateOf("") }
+    var shareHashConsent by rememberSaveable { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize().safeDrawingPadding(), contentPadding = PaddingValues(16.dp),
@@ -143,7 +158,7 @@ fun Results(report: Report, model: AnalyzerViewModel) {
             item {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     report.icon?.let { Image(it.asImageBitmap(), null, Modifier.size(64.dp)) }
-                    Text(report.name, fontSize = 24.sp, fontWeight = FontWeight.Black)
+                    Text(report.appName, fontSize = 24.sp, fontWeight = FontWeight.Black)
                 }
             }
             item {
@@ -158,17 +173,28 @@ fun Results(report: Report, model: AnalyzerViewModel) {
                     ) {
                         Text("Risk report", color = Purple, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                         Text(
-                            "Heuristic manifest and readable-content review only—not an antivirus scan. " +
-                                "Findings are not proof of malware, and no findings do not prove the APK is safe."
+                            "Classification: ${report.classification.displayName()}. Static findings are review signals; " +
+                                "only a multi-engine hash match can produce MALICIOUS."
                         )
                         Text(report.contentScanSummary, fontSize = 12.sp, color = Color.LightGray)
-                        if (report.risks.isEmpty()) {
+                        if (report.findings.isEmpty()) {
                             Text("No reviewed risk indicators were found in the APK metadata.")
                         } else {
-                            report.risks.forEach { finding ->
+                            report.findings.forEach { finding ->
                                 Text(finding.category, fontWeight = FontWeight.Bold)
                                 Text(finding.details)
                             }
+                        }
+                        ReputationSummary(result.reputation)
+                        OutlinedButton(
+                            onClick = { showReputationDialog = true },
+                            enabled = result.reputation !is ReputationResult.Checking,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("CHECK SHA-256 WITH VIRUSTOTAL")
+                        }
+                        report.stages.forEach { (stage, status) ->
+                            Text("$stage: $status", fontSize = 12.sp, color = Color.LightGray)
                         }
                         OutlinedButton(
                             onClick = { confirmDelete = true },
@@ -206,6 +232,58 @@ fun Results(report: Report, model: AnalyzerViewModel) {
             item { Text("Decepticon APK Analysis™ © 2026 Shan Yamiguchi. All rights reserved.\nCreated with Claude. Design by ChatGPT.", fontSize = 12.sp, color = Color.Gray) }
         }
 
+        if (showReputationDialog) {
+            AlertDialog(
+                onDismissRequest = {
+                    showReputationDialog = false
+                    apiKey = ""
+                    shareHashConsent = false
+                },
+                title = { Text("Optional VirusTotal hash lookup") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "This sends only the APK SHA-256 (${report.sha256}) to VirusTotal with your API key. " +
+                                "The APK, filename, and package contents are not sent. VirusTotal will see the request and your network address."
+                        )
+                        OutlinedTextField(
+                            value = apiKey,
+                            onValueChange = { apiKey = it },
+                            label = { Text("VirusTotal API key") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation()
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = shareHashConsent,
+                                onCheckedChange = { shareHashConsent = it }
+                            )
+                            Text("I agree to send this hash to VirusTotal.")
+                        }
+                        Text("The key is used for this request only and is not saved by the app.", fontSize = 12.sp)
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = apiKey.isNotBlank() && shareHashConsent,
+                        onClick = {
+                            showReputationDialog = false
+                            model.checkHashReputation(report, apiKey)
+                            apiKey = ""
+                            shareHashConsent = false
+                        }
+                    ) { Text("LOOK UP HASH") }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        showReputationDialog = false
+                        apiKey = ""
+                        shareHashConsent = false
+                    }) { Text("CANCEL") }
+                }
+            )
+        }
+
         if (confirmDelete) {
             AlertDialog(
                 onDismissRequest = { confirmDelete = false },
@@ -235,4 +313,41 @@ fun Results(report: Report, model: AnalyzerViewModel) {
             )
         }
     }
+}
+
+@Composable
+private fun ReputationSummary(result: ReputationResult) {
+    when (result) {
+        ReputationResult.NotChecked -> Text(
+            "Online reputation was not checked. Without a local signature corpus or online hash lookup, " +
+                "this scan cannot verify whether the APK is known malware."
+        )
+        ReputationResult.Checking -> Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            Text("Checking SHA-256 reputation…", Modifier.padding(start = 8.dp))
+        }
+        ReputationResult.NoRecord -> Text(
+            "VirusTotal has no record for this hash. This is inconclusive, not a clean verdict."
+        )
+        is ReputationResult.ServiceError -> Text("VirusTotal lookup failed: ${result.message}")
+        is ReputationResult.Found -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                "VirusTotal engines: ${result.malicious} malicious, ${result.suspicious} suspicious, " +
+                    "${result.harmless} harmless, ${result.undetected} undetected (${result.totalEngines} reported). " +
+                    "Vendor counts can include false positives; review the vendor report."
+            )
+            result.detections.forEach { (engine, name) ->
+                Text("$engine: $name", fontSize = 12.sp, color = Color.LightGray)
+            }
+        }
+    }
+}
+
+private fun ThreatClassification.displayName(): String = when (this) {
+    ThreatClassification.SAFE -> "SAFE — no known detections from the checked source"
+    ThreatClassification.LOW_RISK -> "LOW RISK — minor static indicators"
+    ThreatClassification.MEDIUM_RISK -> "MEDIUM RISK — several review indicators or one engine detection"
+    ThreatClassification.HIGH_RISK -> "HIGH RISK — multiple independent engine detections"
+    ThreatClassification.MALICIOUS -> "MALICIOUS — strong multi-engine hash match"
+    ThreatClassification.INCONCLUSIVE -> "INCONCLUSIVE — no trusted malware reputation result"
 }
