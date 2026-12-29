@@ -3,6 +3,8 @@ on:
   push:
     paths: ['DecepticonAPK.zip', '.github/workflows/build.yml']
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -17,11 +19,14 @@ jobs:
           gradle-version: '8.9'
       - name: Build
         run: |
-          if [ ! -f DecepticonAPK.zip ]; then echo '::notice::Upload DecepticonAPK.zip to the repository root to build.'; exit 0; fi
           unzip -q DecepticonAPK.zip
           gradle -p DecepticonAPK assembleDebug --no-daemon
+          cp DecepticonAPK/app/build/outputs/apk/debug/app-debug.apk DecepticonAPK.apk
       - uses: actions/upload-artifact@v4
         with:
           name: DecepticonAPK-debug
-          path: DecepticonAPK/app/build/outputs/apk/debug/*.apk
-          if-no-files-found: ignore
+          path: DecepticonAPK.apk
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v1.0.${{ github.run_number }}" DecepticonAPK.apk --title "Decepticon APK Analysis 1.0 (build ${{ github.run_number }})" --notes "Debug build. Not yet tested on a device."
